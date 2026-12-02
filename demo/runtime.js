@@ -20,6 +20,9 @@
     const saved = JSON.parse(rawStorage.getItem(STATE_KEY) || 'null');
     state = saved?.version === 1 && Array.isArray(saved.sessions) && Array.isArray(saved.messages) && saved.settings ? saved : MorrowDemoSeed();
   } catch { state = MorrowDemoSeed(); storageUnavailable = true; }
+  // Upgrade existing browser demos without discarding their conversations.
+  state.cycle ||= {records:[],intimacy:[],private_notes:[],prediction:{cycle_days:28,period_days:5,ovulation_offset:14}};
+  state.keepsakes ||= [];
   const persist = () => {
     const encoded = JSON.stringify(state);
     if (encoded.length > 2_000_000) throw new Error('演示数据已满，请先导出或重置。');
@@ -102,8 +105,9 @@
     const user = isSend ? newMessage(sid,'user',String(body.message || '')) : state.messages.filter(m => m.session_id===sid && m.role==='user').at(-1);
     const target = !isSend && state.messages.find(m => m.id === Number(body.message_id) && m.role==='assistant');
     session.updated_at = stamp(); persist();
+    const isPresetReply = !connection;
     let content;
-    try { content = connection ? await realReply(sid,signal) : localReply(user?.content || ''); }
+    try { content = isPresetReply ? localReply(user?.content || '') : await realReply(sid,signal); }
     catch (error) {
       if (error.name === 'AbortError') throw error;
       const event = {type:'error',detail:error.message};
@@ -115,6 +119,12 @@
         const emit = obj => controller.enqueue(encoder.encode('data: '+JSON.stringify(obj)+'\n\n'));
         try {
           emit({type:'session',session_id:sid,user_message_id:user?.id,title_pending:false});
+          if (isPresetReply) await new Promise((resolve,reject) => {
+            const abort = () => { clearTimeout(timer); reject(new DOMException('Stopped','AbortError')); };
+            const timer = setTimeout(() => { signal?.removeEventListener('abort',abort); resolve(); },800);
+            if (signal?.aborted) abort();
+            else signal?.addEventListener('abort',abort,{once:true});
+          });
           for (let i=0;i<content.length;i+=5) {
             if (signal?.aborted) throw new DOMException('Stopped','AbortError');
             emit({type:'delta',content:content.slice(i,i+5)});
@@ -129,7 +139,81 @@
     });
     return new Response(stream,{headers:{'Content-Type':'text/event-stream'}});
   }
+  function localCollectionRoute(path, method, body, query) {
+    const invalid = message => response({error:message},400);
+    const missing = () => response({error:'记录不存在。'},404);
+    const validDate = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
+    const addDays = (day, count) => new Date(Date.parse(day)+count*86400000).toISOString().slice(0,10);
+    const validTime = value => typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+    let match;
+    const cycle=state.cycle;
+    if(path==='/api/cycle' && method==='GET') {
+      const from=query.get('from'),to=query.get('to');
+      if(!validDate(from)||!validDate(to)||to<from||(Date.parse(to)-Date.parse(from))/86400000>100)return invalid('请提供不超过 101 天的有效日期范围');
+      const within=item=>item.record_date>=from&&item.record_date<=to;
+      const dates=cycle.records.filter(r=>r.menstruation===true).map(r=>r.record_date).sort();
+      return response({...cycle,records:cycle.records.filter(within).sort((a,b)=>a.record_date.localeCompare(b.record_date)),intimacy:cycle.intimacy.filter(within).sort((a,b)=>(a.record_date+a.record_time).localeCompare(b.record_date+b.record_time)),private_notes:cycle.private_notes.filter(within),period_starts:dates.filter((day,i)=>i===0||day!==addDays(dates[i-1],1))});
+    }
+    if(path==='/api/cycle/settings' && method==='PUT') {
+      const cycle_days=Number(body.cycle_days),period_days=Number(body.period_days);
+      if(!Number.isInteger(cycle_days)||cycle_days<15||cycle_days>60||!Number.isInteger(period_days)||period_days<1||period_days>14)return invalid('周期需为 15～60 天，经期需为 1～14 天');
+      cycle.prediction={cycle_days,period_days,ovulation_offset:14};persist();return response(cycle.prediction);
+    }
+    if((match=path.match(/^\/api\/cycle\/records\/([^/]+)$/)) && ['PUT','DELETE'].includes(method)) {
+      const day=match[1];if(!validDate(day))return invalid('日期无效');
+      if(method==='DELETE'){cycle.records=cycle.records.filter(r=>r.record_date!==day);persist();return response({ok:true});}
+      const menstruation=body.menstruation??null,flow=Number(body.flow||0),pain=Number(body.pain||0);
+      if(![true,false,null].includes(menstruation))return invalid('月经状态无效');
+      if(![flow,pain].every(n=>Number.isInteger(n)&&n>=0&&n<=3)||!Array.isArray(body.symptoms||[]))return invalid('等级或症状格式无效');
+      const symptoms=[...new Set((body.symptoms||[]).map(v=>String(v||'').trim().slice(0,30)).filter(Boolean))].slice(0,20);
+      const upsert=(date,values)=>{let record=cycle.records.find(r=>r.record_date===date);if(!record){record={record_date:date,flow:0,pain:0,symptoms:[],created_at:stamp()};cycle.records.push(record);}Object.assign(record,values,{updated_at:stamp()});return record;};
+      const record=upsert(day,{menstruation,flow,pain,symptoms});
+      if(menstruation===true&&body.auto_fill===true)for(let i=1;i<cycle.prediction.period_days;i++)upsert(addDays(day,i),{menstruation:true});
+      persist();return response(record);
+    }
+    if(path==='/api/cycle/intimacy' && method==='POST') {
+      const note=String(body.note||'').trim();
+      if(!validDate(body.date)||!validTime(body.time)||note.length>10000)return invalid('日期、时间或碎碎念无效');
+      const item={id:next(),record_date:body.date,record_time:body.time,note,assistant_reply:'',replied_at:null,created_at:stamp()};cycle.intimacy.push(item);persist();return response({...item,ok:true});
+    }
+    if((match=path.match(/^\/api\/cycle\/intimacy\/(\d+)$/)) && ['PUT','DELETE'].includes(method)) {
+      const item=cycle.intimacy.find(r=>r.id===+match[1]);if(!item)return missing();
+      if(method==='DELETE')cycle.intimacy=cycle.intimacy.filter(r=>r!==item);
+      else {const note=String(body.note||'').trim();if(!validTime(body.time)||note.length>10000)return invalid('时间或碎碎念无效');Object.assign(item,{record_time:body.time,note});}
+      persist();return response({...item,ok:true});
+    }
+    if(path==='/api/keepsakes' && method==='GET')return response([...state.keepsakes].sort((a,b)=>b.id-a.id));
+    if(path==='/api/keepsakes' && method==='POST') {
+      if(!Array.isArray(body.message_ids))return invalid('选择的消息无效');
+      const ids=[...new Set(body.message_ids.map(Number))];
+      if(!ids.length||ids.length>10||!ids.every(Number.isInteger))return invalid('一张留影请选择 1～10 条消息');
+      const session=state.sessions.find(s=>s.id===Number(body.session_id));if(!session)return missing();
+      const messages=state.messages.filter(m=>m.session_id===session.id&&!m.hidden&&ids.includes(m.id)).sort((a,b)=>a.id-b.id);
+      if(messages.length!==ids.length)return response({error:'有消息已经不在这段对话里了'},409);
+      if(state.keepsakes.some(k=>k.message_ids.some(id=>ids.includes(id))))return response({error:'选中的消息里已有留影，不能重复留下同一句'},409);
+      const snapshot=messages.map(m=>({message_id:m.id,role:m.role,content:m.content,created_at:m.created_at,attachments:clone((m.attachments||[]).filter(a=>['image','sticker','text'].includes(a.type))),artifacts:clone(m.artifacts||[])}));
+      const item={id:next(),session_id:session.id,session_title:session.title||'对话',message_ids:messages.map(m=>m.id),snapshot,note:String(body.note||'').trim().slice(0,1000),favorite:false,comments:[],sort_order:0,created_at:stamp()};
+      state.keepsakes.unshift(item);persist();return response(item,201);
+    }
+    if((match=path.match(/^\/api\/keepsakes\/comments\/(\d+)$/)) && method==='DELETE') {
+      const item=state.keepsakes.find(k=>k.comments.some(c=>c.id===+match[1]));if(!item)return missing();
+      item.comments=item.comments.filter(c=>c.id!==+match[1]);persist();return response({ok:true});
+    }
+    if((match=path.match(/^\/api\/keepsakes\/(\d+)(?:\/(favorite|comments))?$/))) {
+      const item=state.keepsakes.find(k=>k.id===+match[1]);if(!item)return missing();
+      if(!match[2]&&method==='GET')return response(item);
+      if(!match[2]&&method==='DELETE'){state.keepsakes=state.keepsakes.filter(k=>k!==item);persist();return response({ok:true});}
+      if(match[2]==='favorite'&&method==='PUT'){if(typeof body.favorite!=='boolean')return invalid('珍藏状态无效');item.favorite=body.favorite;persist();return response({ok:true,id:item.id,favorite:item.favorite});}
+      if(match[2]==='comments'&&method==='POST'){
+        const content=String(body.content||'').trim(),author=body.author||'user';
+        if(!content||content.length>2000||!['user','assistant'].includes(author))return invalid('留言信息无效');
+        const comment={id:next(),keepsake_id:item.id,author,content,created_at:stamp()};item.comments.push(comment);persist();return response(comment,201);
+      }
+    }
+    return null;
+  }
   async function route(path, method, body, query, signal) {
+    const local=localCollectionRoute(path,method,body,query);if(local)return local;
     let match;
     if (['/api/auth/check','/api/login'].includes(path)) return response({authed:true,ok:true});
     if (path === '/api/logout') { connection=null; refreshLabel(); return response({ok:true}); }
@@ -225,7 +309,6 @@
     if (path==='/api/weather') return response({configured:false});
     if (path==='/api/music/status') return response({connected:false,platform:'kugou'});
     if (path==='/api/music/library') return response({favorites:[],queue:[],mode:'sequence'});
-    if (path==='/api/cycle') return response({records:[],intimacy:[],private_notes:[],period_starts:[],prediction:{cycle_days:28,period_days:5,ovulation_offset:14}});
     if (['/api/auto-compression','/api/vision-status'].includes(path)) return method==='GET'?response({enabled:false,sessions:sessions(),session_ids:[]}):unavailable();
     if (path==='/api/stickers/meta') return response({series:[],tags:[]});
     const listPaths=['/api/favorites','/api/keepsakes','/api/artifacts','/api/tidy','/api/tidy/summaries','/api/usage','/api/http-logs','/api/music/listening','/api/music/comments','/api/music/search','/api/mcp-servers','/api/stickers','/api/ombre-recall/recent'];

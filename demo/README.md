@@ -17,7 +17,12 @@ Build output stays in ignored `data/demo-site/dist`. Do not deploy the repositor
 ## Behavior
 
 - Chat, history, notes, todos, memory, diary and visual preferences use the existing UI.
-- Default chat replies are clearly marked preset demonstrations, not model output.
+- Default chat replies are clearly marked preset demonstrations, not model output. They
+  pause for 800 ms before streaming; real provider requests retain their own timing.
+- Cycle settings, daily records (including period autofill), symptoms and intimacy notes
+  can be added, edited and deleted locally. The existing UI calculates predictions.
+- Keepsakes save snapshots of selected chat messages. Viewing, pinning, comments and deletion
+  work locally; editing the source conversation does not change a saved snapshot.
 - Room footprints, future notes and proactive messages are fictional records. They do not
   run in the background. Push, MCP, uploads, cloud backup and scheduling fail closed.
 - The demonstration controls provide a JSON data export and a destructive reset with confirmation.
