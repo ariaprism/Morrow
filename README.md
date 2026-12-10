@@ -122,6 +122,8 @@ The built-in server is fine for a first night at home. It listens on all interfa
 
 To keep the lights on and come home from your phone, see the [VPS deployment and push testing guide (简体中文)](docs/deployment.zh-CN.md). It covers a single-worker Gunicorn service, the scheduler-aware `wsgi:app` entrypoint, systemd, Caddy, updates, and local notification testing. Configuration examples are in [deploy/](deploy).
 
+The VPS guide also describes the optional **Deploy Morrow** GitHub Actions workflow: test a checked commit, deploy through a restricted SSH key, and restore the previous release and data if readiness fails. The public demo is deployed separately.
+
 ## Settling in
 
 Display names, persona, model providers and MCP tools can be set up after you log in. Weather, voice, Web Push and cloud backups are optional and not needed on the first day. See [.env.example](.env.example) and [configuration details](docs/configuration.md).

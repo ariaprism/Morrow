@@ -287,7 +287,34 @@ sudo journalctl -u morrow -n 80 --no-pager
 
 迁移时应停止旧实例，再迁移 `.env`、数据库及上传文件，保持文件归属为运行用户，最后启动新实例。不要让两台正式实例同时对同一份数据执行后台任务。域名保持不变且保留数据库中的签名密钥时，订阅通常可以沿用；最终仍需在目标设备测试。
 
-## 12. 常见故障
+## 12. GitHub Actions 手动部署
+
+仓库提供 `Deploy Morrow` 工作流，仅允许从默认分支手动执行。测试通过后，它将该次提交打包，通过专用 SSH 密钥发送到已初始化的 Linux 主机。可选的 `expected_sha` 用于拒绝检查后发生变化的版本；`request_id` 只用于在 Actions 中关联更新请求。服务器不会执行来自 SSH 请求的任意 shell 命令。
+
+此流程使用 `/opt/morrow/current` 指向版本目录，持久数据和环境文件分别位于 `/opt/morrow/shared/data`、`/opt/morrow/shared/morrow.env`，独立于源码版本。它与前文直接检出到 `/opt/morrow` 的手动部署布局不同；已有安装应先完成目录迁移并验证，不要直接覆盖。
+
+主机需要 Python 3.11 或更新版本、Node.js 20、npm 和两个已配置的 systemd 服务：`morrow` 运行应用，`morrow-tunnel` 提供入口。应用仅监听本机 5151。安装 `scripts/deploy_receiver.py` 到 root 拥有、普通用户不可修改的 `/usr/local/sbin/morrow-deploy-receiver`，并为 GitHub 创建专用 SSH 密钥。将公钥追加到服务器授权文件时使用以下限制，保留已有管理密钥：
+
+```text
+restrict,command="/usr/bin/python3.11 /usr/local/sbin/morrow-deploy-receiver" ssh-ed25519 REPLACE_WITH_DEPLOY_PUBLIC_KEY
+```
+
+在 GitHub 的 `test-server` Environment 中配置以下 Secrets；私钥和实际连接信息均不写入仓库或 `.env`：
+
+| Secret | 内容 |
+| --- | --- |
+| `DEPLOY_HOST` | 服务器 IP 或主机名，如 `server.example.com` |
+| `DEPLOY_PORT` | SSH 端口，如 `22` |
+| `DEPLOY_SSH_KEY` | 专用部署私钥的完整文本 |
+| `DEPLOY_KNOWN_HOSTS` | 通过独立可信连接核对过的 SSH 主机公钥记录 |
+
+需要指定软件镜像时，可在服务器的 `/etc/morrow/deploy.json` 配置 `pip_index_url` 和 `npm_registry`；该文件由 root 管理，不进入源码和备份导出。
+
+服务器先校验归档路径、类型、体积和提交标记，再创建独立虚拟环境、安装依赖，并用现有数据库的临时副本验证迁移和鉴权。此时现有服务继续运行。切换阶段暂停入口及应用，在 root 专属的 `/var/backups/morrow` 保存包含数据库和附件的本机快照，然后切换版本、检查就绪并恢复入口。失败时恢复旧数据和旧版本；失败候选数据另存，便于排查。本机快照只供运维恢复，不替代应用中的加密导出和异地备份。
+
+首次配置后，到 Actions → Deploy Morrow → Run workflow 执行。部署采用串行执行；失败时先检查该次运行和服务器私密构建日志，不要重复发送同一个请求。此工作流不修改独立的公开演示站。
+
+## 13. 常见故障
 
 | 现象 | 优先检查 |
 | --- | --- |
