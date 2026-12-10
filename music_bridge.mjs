@@ -1,4 +1,4 @@
-import Meting from "./node_modules/@eldment/meting-agent/src/meting/meting.js";
+import Meting from "./node_modules/@eldment/meting-agent/mcp/src/meting/meting.js";
 import { pathToFileURL } from "node:url";
 
 function parse(raw) {

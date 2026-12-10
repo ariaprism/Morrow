@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@eldment/meting-agent": "1.6.11"
+    "@eldment/meting-agent": "https://codeload.github.com/ELDment/meting-agent/tar.gz/64cb45a84d215e3d0cf834613cecb1789a0bcd4d"
   }
 }
