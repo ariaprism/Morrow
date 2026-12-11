@@ -127,15 +127,17 @@ def send_notification(db, session_id, message, *, kind="message", message_id=Non
     for row in rows:
         bodies = (notification_segments(message, assistant_name=assistant_name)
                   if row["preview"] else [f"{assistant_name}发来一条消息"])
+        if kind == "maintenance":
+            bodies = [str(message)[:MAX_NOTIFICATION_BODY_CHARS]] if row["preview"] else ["服务器体检有新的结果，请到数据与账号查看。"]
         group_suffix = int(message_id) if message_id is not None else "latest"
         group = (
             f"nook-{str(kind or 'message')}-{int(session_id)}-{group_suffix}"
         )
         payload = {
-            "title": assistant_name,
+            "title": "Morrow · 服务器体检" if kind == "maintenance" else assistant_name,
             "body": bodies[0],
             "bodies": bodies,
-            "url": f"/?push_session={int(session_id)}",
+            "url": "/?maintenance=1" if kind == "maintenance" else f"/?push_session={int(session_id)}",
             "tag": group,
             "group": group,
             "interval_ms": NOTIFICATION_SEGMENT_INTERVAL_MS,

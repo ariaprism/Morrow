@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
 ROOT = Path('/opt/morrow')
@@ -72,12 +73,20 @@ def run(args, *, cwd=None, env=None, log=None, timeout=900):
     subprocess.run(args, cwd=cwd, env=env, stdout=log, stderr=log, check=True, timeout=timeout)
 
 
-def healthy():
+def healthy(*, allow_legacy=False):
     for _ in range(30):
         try:
-            with urllib.request.urlopen('http://127.0.0.1:5151/api/auth/check', timeout=2) as response:
-                if response.status == 200 and json.load(response) == {'authed': False}:
+            with urllib.request.urlopen('http://127.0.0.1:5151/api/health/live', timeout=2) as response:
+                if response.status == 200 and json.load(response) == {'service':'morrow', 'ok':True}:
                     return True
+        except urllib.error.HTTPError as exc:
+            if allow_legacy and exc.code == 404:
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:5151/api/auth/check', timeout=2) as response:
+                        if response.status == 200 and json.load(response) == {'authed': False}:
+                            return True
+                except (OSError, ValueError):
+                    pass
         except (OSError, ValueError):
             pass
         time.sleep(1)
@@ -196,7 +205,7 @@ def deploy(sha, request_id, stream):
                             os.chown(Path(folder) / name, account.pw_uid, account.pw_gid, follow_symlinks=False)
                     switch_to(previous)
                 run(['/usr/bin/systemctl', 'start', 'morrow'])
-                if not healthy():
+                if not healthy(allow_legacy=True):
                     raise RuntimeError('Rollback needs administrator attention.')
                 run(['/usr/bin/systemctl', 'start', 'morrow-tunnel'])
                 print('Previous release restored and checked.', flush=True)

@@ -68,6 +68,7 @@ import proactive_engine  # noqa: E402
 import alarm_engine  # noqa: E402
 import push_service  # noqa: E402
 import voice_engine  # noqa: E402
+import maintenance_service  # noqa: E402
 import music_service  # noqa: E402
 from media_utils import detect_image_mime, image_extension  # noqa: E402
 
@@ -1261,6 +1262,18 @@ def require_auth(fn):
 
 
 @app.before_request
+def _maintenance_database_guard():
+    if request.path == "/api/health/live" and not Path(DB_PATH).is_file():
+        return jsonify(service="morrow", ok=False), 503, {"Cache-Control": "no-store"}
+    if request.path == "/api/maintenance" or request.path.startswith("/api/maintenance/"):
+        def check_database():
+            if not Path(DB_PATH).is_file():
+                return jsonify(error="数据库文件缺失，无法读取或保存维护状态。未创建替代数据库。"), 503
+            return None
+        return require_auth(check_database)()
+
+
+@app.before_request
 def empty_ui_preview():
     if not request.path.startswith("/api/") or not ui_empty_preview.enabled(DB_PATH):
         return None
@@ -1304,6 +1317,111 @@ def auth_check():
 def app_version():
     return jsonify(_release_info())
 
+
+@app.get("/api/health/live")
+def maintenance_live():
+    """Minimal public readiness, without paths, private versions or diagnostics."""
+    try:
+        db = maintenance_service.connect(DB_PATH)
+        try:
+            db.execute("SELECT id FROM sessions LIMIT 1").fetchone()
+            db.execute("SELECT key FROM settings LIMIT 1").fetchone()
+        finally:
+            db.close()
+        return jsonify({"service": "morrow", "ok": True}), 200, {"Cache-Control": "no-store"}
+    except (OSError, sqlite3.Error):
+        return jsonify({"service": "morrow", "ok": False}), 503, {"Cache-Control": "no-store"}
+
+
+def _maintenance_updater():
+    return maintenance_service.Updater(get_db(), _release_info())
+
+
+@app.get("/api/maintenance")
+@require_auth
+def maintenance_status():
+    db = get_db()
+    report = dict(maintenance_service.read(db, "health"))
+    report.pop("run_token", None)
+    report["running"] = report.get("running_until", 0) > time.time()
+    return jsonify(health=report, schedule=maintenance_service.schedule(db),
+                   update=_maintenance_updater().config(),
+                   deployment=maintenance_service.read(db, "update"),
+                   push_devices=db.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0])
+
+
+@app.put("/api/maintenance/schedule")
+@require_auth
+def maintenance_schedule_update():
+    try:
+        return jsonify(maintenance_service.save_schedule(get_db(), request.get_json(silent=True)))
+    except maintenance_service.MaintenanceError as exc:
+        return jsonify(error=str(exc)), 400
+
+
+def _background_health_check(token):
+    with app.app_context():
+        try:
+            report = maintenance_service.health_report(DB_PATH, UPLOAD_DIR,
+                public_check=_maintenance_updater().config()["production"])
+            notify = maintenance_service.finish_health(get_db(), token, report)
+            if notify:
+                failed = [i["title"] for i in report["items"] if i["status"] in {"warning", "error"}]
+                text = "Morrow 体检需要留意：" + "、".join(failed) if failed else "Morrow 体检：上次的问题已恢复。"
+                push_service.send_notification(get_db(), 0, text, kind="maintenance", force_show=True)
+        except Exception:
+            app.logger.exception("maintenance health check failed")
+
+
+def _start_health_check(*, daily=False):
+    token = maintenance_service.claim_health(get_db(), daily=daily)
+    if token:
+        threading.Thread(target=_background_health_check, args=(token,), daemon=True,
+                         name="morrow-health-check").start()
+    return bool(token)
+
+
+@app.post("/api/maintenance/health")
+@require_auth
+def maintenance_health_check():
+    return jsonify(started=_start_health_check()), 202
+
+
+@app.post("/api/maintenance/updates/check")
+@require_auth
+def maintenance_update_check():
+    try:
+        return jsonify(_maintenance_updater().check())
+    except maintenance_service.MaintenanceError as exc:
+        return jsonify(error=str(exc)), 502
+
+
+@app.post("/api/maintenance/updates/start")
+@require_auth
+def maintenance_update_start():
+    try:
+        data = request.get_json(silent=True)
+        return jsonify(_maintenance_updater().start(data.get("sha") if isinstance(data, dict) else None)), 202
+    except maintenance_service.MaintenanceError as exc:
+        return jsonify(error=str(exc)), 409
+
+
+@app.post("/api/maintenance/updates/status")
+@require_auth
+def maintenance_update_poll():
+    try:
+        return jsonify(_maintenance_updater().poll())
+    except maintenance_service.MaintenanceError as exc:
+        return jsonify(error=str(exc)), 502
+
+
+@app.post("/api/maintenance/updates/dismiss")
+@require_auth
+def maintenance_update_dismiss():
+    try:
+        return jsonify(_maintenance_updater().dismiss())
+    except maintenance_service.MaintenanceError as exc:
+        return jsonify(error=str(exc)), 409
 
 def _visit_now_ms():
     return int(time.time() * 1000)
@@ -1669,7 +1787,7 @@ GITHUB_BACKUP_MAX_RETRIES = 2
 GITHUB_BACKUP_OPERATIONAL_SETTINGS = {
     "last_user_activity_ms", "github_backup_auto", "github_backup_last_at",
     "github_backup_last_asset", "github_backup_last_size", "github_backup_last_images",
-    "github_backup_last_fingerprint",
+    "github_backup_last_fingerprint", "maintenance_health", "maintenance_update",
 }
 
 
@@ -7148,6 +7266,8 @@ def _night_scheduler_loop():
                 _alarm_scheduler_tick()
                 _proactive_scheduler_tick()
                 _github_backup_scheduler_tick()
+                if _maintenance_updater().config()["production"]:
+                    _start_health_check(daily=True)
                 _ombre_auto_sync_check(max_age_seconds=1800)
         except Exception:  # noqa: BLE001
             app.logger.exception("background scheduler heartbeat failed")

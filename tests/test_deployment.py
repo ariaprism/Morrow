@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import tarfile
@@ -62,6 +63,24 @@ class DeploymentBoundaryTest(unittest.TestCase):
             with mock.patch.object(receiver, 'MAX_ARCHIVE', 2), self.assertRaises(ValueError):
                 receiver.receive_archive(io.BytesIO(b'123'), target)
             self.assertEqual(target.stat().st_size, 0)
+
+    def test_readiness_requires_the_app_marker_and_legacy_is_only_for_old_rollbacks(self):
+        def response(value):
+            stream=io.BytesIO(json.dumps(value).encode())
+            stream.status=200
+            return stream
+        with mock.patch.object(receiver.urllib.request,'urlopen',return_value=response({'service':'morrow','ok':True})):
+            self.assertTrue(receiver.healthy())
+        with mock.patch.object(receiver.time,'sleep'),mock.patch.object(receiver.urllib.request,'urlopen',side_effect=lambda *a,**k:response({'service':'other','ok':True})) as get:
+            self.assertFalse(receiver.healthy())
+            self.assertTrue(all('/api/health/live' in call.args[0] for call in get.call_args_list))
+        missing=receiver.urllib.error.HTTPError('http://localhost/health',404,'missing',None,None)
+        with mock.patch.object(receiver.urllib.request,'urlopen',side_effect=[missing,response({'authed':False})]):
+            self.assertTrue(receiver.healthy(allow_legacy=True))
+        unavailable=receiver.urllib.error.HTTPError('http://localhost/health',503,'unavailable',None,None)
+        with mock.patch.object(receiver.time,'sleep'),mock.patch.object(receiver.urllib.request,'urlopen',side_effect=unavailable) as get:
+            self.assertFalse(receiver.healthy(allow_legacy=True))
+            self.assertTrue(all('/api/health/live' in call.args[0] for call in get.call_args_list))
 
     @unittest.skipUnless(os.name == 'posix', 'Requires Linux deployment filesystem semantics')
     def test_failed_readiness_restores_previous_release_and_data(self):

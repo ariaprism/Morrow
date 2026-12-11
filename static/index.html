@@ -16,6 +16,7 @@
        Caveat 给便签署名，JetBrains Mono 只给自动化配置标签。
        按需异步加载，font-display:swap 先用系统字垫着，下载完再换，不卡开屏。 -->
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="/static/maintenance.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.7.0/style.css" media="print" onload="this.media='all'">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/eb-garamond@5.1.1/index.css" media="print" onload="this.media='all'">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/caveat@5.1.1/index.css" media="print" onload="this.media='all'">
@@ -4314,6 +4315,30 @@
           </div></div>
         </div>
         <div class="data-sensitive">完整备份包含供应商 API Key 与 MCP 配置，请把它当作私密文件保存。</div>
+        <section class="glass-card cloud-sync-card maintenance-section" id="maintenanceUpdateCard" aria-labelledby="maintenanceUpdateTitle">
+          <button class="cloud-sync-head" id="maintenanceUpdateToggle" type="button" aria-expanded="false" aria-controls="maintenanceUpdateBody"><span class="dot" id="maintenanceUpdateDot"></span><div class="copy"><span class="name" id="maintenanceUpdateTitle">检查更新</span><div class="desc" id="maintenanceUpdateSummary">正在读取版本…</div></div><svg class="cloud-sync-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 6l6 6-6 6"/></svg></button>
+          <div class="cloud-sync-body" id="maintenanceUpdateBody"><div class="cloud-sync-body-inner">
+          <p class="maintenance-copy" id="maintenanceVersion">正在读取版本…</p>
+          <p class="maintenance-copy" id="maintenanceConfig"></p>
+          <p class="maintenance-copy" id="maintenanceLatest" aria-live="polite"></p>
+          <div class="maintenance-actions"><button class="btn-ghost" id="maintenanceCheckUpdate" type="button">检查更新</button><button class="btn-primary" id="maintenanceInstall" type="button" hidden>立即更新</button><button class="btn-ghost" id="maintenanceReload" type="button" hidden>刷新到新版本</button></div>
+          <p class="maintenance-copy" id="maintenanceDeployState" aria-live="polite"></p>
+          <a class="maintenance-link" id="maintenanceRunLink" target="_blank" rel="noopener noreferrer" hidden>查看部署进度 ↗</a>
+          <button class="btn-ghost" id="maintenanceDismiss" type="button" hidden>收起本次记录</button>
+          </div></div>
+        </section>
+        <section class="glass-card cloud-sync-card maintenance-section" id="maintenanceHealthCard" aria-labelledby="maintenanceHealthTitle">
+          <button class="cloud-sync-head" id="maintenanceHealthToggle" type="button" aria-expanded="false" aria-controls="maintenanceHealthBody"><span class="dot" id="maintenanceHealthDot"></span><div class="copy"><span class="name" id="maintenanceHealthTitle">服务器体检</span><div class="desc" id="maintenanceHealthState" aria-live="polite">尚未检查</div></div><svg class="cloud-sync-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 6l6 6-6 6"/></svg></button>
+          <div class="cloud-sync-body" id="maintenanceHealthBody"><div class="cloud-sync-body-inner">
+          <p class="maintenance-copy" id="maintenanceHealthTime"></p>
+          <details><summary>查看检查项目</summary><ul class="maintenance-issues" id="maintenanceHealthItems"></ul><p class="maintenance-copy">检查数据盘余量、数据库读写与结构／关联、目录读写、备份时间和公网入口。不调用模型。</p></details>
+          <div class="maintenance-actions"><button class="btn-ghost" id="maintenanceCheckHealth" type="button">现在体检</button></div>
+          <div class="toggle-row"><div class="desc"><div class="t">自动体检</div><div class="s">每天早上 6:30（北京时间）检查一次。</div></div><label class="switch" aria-label="开启每日早上六点半自动体检"><input type="checkbox" id="maintenanceDaily"><span class="slider"></span></label></div>
+          <p class="maintenance-copy" id="maintenanceNotify"></p>
+          <p class="maintenance-copy">服务器完全停机或断网时，自身体检无法发送通知；这类故障需要站外监测。</p>
+          </div></div>
+        </section>
+        <p class="maintenance-copy" id="maintenanceError" role="alert"></p>
         <div class="data-sensitive" id="nookVersion">Morrow · 读取版本中…</div>
         <button class="btn-ghost data-logout" id="logoutBtn">退出登录</button>
       </div>
@@ -4967,6 +4992,7 @@
   </div>
   <div class="toast" id="toast"></div>
 
+<script src="/static/maintenance.js"></script>
 <script>
 const $=(s)=>document.querySelector(s), $$=(s)=>document.querySelectorAll(s);
 let sessionId=null;
@@ -9462,7 +9488,7 @@ function showSetPanel(name){
   if(name==="assistant")renderAssistantModels();
   if(name==="tts")loadTtsSettings();
   if(name==="httplog")renderHttpLogs();
-  if(name==="data"){loadGithubBackupStatus();loadNookVersion();}
+  if(name==="data"){loadGithubBackupStatus();loadNookVersion();window.MorrowMaintenance?.open();}
   $("#view-settings").scrollTop=0;
 }
 async function loadNookVersion(){
@@ -10185,6 +10211,11 @@ $("#pushTest").onclick=async()=>{
 };
 let pushDestinationHandled=false;
 async function openPushDestination(){
+  if(!pushDestinationHandled&&new URLSearchParams(location.search).get("maintenance")==="1"){
+    pushDestinationHandled=true;navigateMain("settings");navigateSetPanel("data");
+    const params=new URLSearchParams(location.search);params.delete("maintenance");
+    history.replaceState(currentAppRoute()||appRoute(1,"settings"),"",location.pathname+(params.toString()?"?"+params:""));return;
+  }
   if(pushDestinationHandled)return;const params=new URLSearchParams(location.search),target=Number(params.get("push_session")||0);if(!target)return;
   pushDestinationHandled=true;
   try{const list=await(await api("/api/chat/sessions")).json(),found=(Array.isArray(list)?list:[]).find(item=>+item.id===target);

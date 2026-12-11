@@ -59,7 +59,7 @@ jobs:
       - name: Check browser helpers
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          node --test tests/music_bridge.test.mjs tests/push_capabilities.test.mjs
+          node --test tests/music_bridge.test.mjs tests/push_capabilities.test.mjs tests/maintenance.test.mjs
       - name: Package the tested commit
         run: |
           mkdir source-package

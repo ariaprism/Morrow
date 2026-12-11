@@ -13,6 +13,8 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 
+HOST_RUNTIME_SETTINGS = {"maintenance_health", "maintenance_update"}
+
 FORMAT_NAME = "nook-backup"
 FORMAT_VERSION = 1
 MAX_UNCOMPRESSED_SIZE = 1024 * 1024 * 1024
@@ -122,8 +124,8 @@ def create_backup(db, upload_dir, destination, client_settings=None,
         if not columns:
             raise BackupError(f"当前数据库缺少数据表：{table}")
         rows = db.execute(f'SELECT * FROM "{table}"').fetchall()
-        if table == "settings" and excluded_setting_keys:
-            excluded = set(excluded_setting_keys)
+        if table == "settings":
+            excluded = set(excluded_setting_keys or ()) | HOST_RUNTIME_SETTINGS
             rows = [row for row in rows if row["key"] not in excluded]
         tables[table] = {
             "columns": columns,
@@ -142,7 +144,8 @@ def create_backup(db, upload_dir, destination, client_settings=None,
         if included_upload_paths is not None else None
     )
     if upload_root.is_dir():
-        for path in sorted(p for p in upload_root.rglob("*") if p.is_file()):
+        for path in sorted(p for p in upload_root.rglob("*")
+                           if p.is_file() and not p.name.startswith(".morrow-health-")):
             relative = path.relative_to(upload_root).as_posix()
             if included_upload_paths is not None and relative not in included_upload_paths:
                 continue
@@ -441,6 +444,7 @@ def restore_backup(db, upload_dir, source, safety_backup_dir):
     new_uploads_moved = False
     try:
         db.execute("BEGIN IMMEDIATE")
+        local_update = db.execute("SELECT value FROM settings WHERE key='maintenance_update'").fetchone()
         if upload_root.exists():
             upload_root.replace(old_uploads)
             old_uploads_moved = True
@@ -460,6 +464,8 @@ def restore_backup(db, upload_dir, source, safety_backup_dir):
             db.execute(f'DELETE FROM "{table}"')
         for table in restore_tables:
             payload = data["tables"][table]
+            if table == "settings":
+                payload = dict(payload, rows=[row for row in payload["rows"] if row.get("key") not in HOST_RUNTIME_SETTINGS])
             columns = payload["columns"]
             if not payload["rows"]:
                 continue
@@ -467,6 +473,8 @@ def restore_backup(db, upload_dir, source, safety_backup_dir):
             placeholders = ", ".join("?" for _ in columns)
             values = [[row[column] for column in columns] for row in payload["rows"]]
             db.executemany(f'INSERT INTO "{table}" ({quoted}) VALUES ({placeholders})', values)
+        if local_update:
+            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('maintenance_update',?)", (local_update[0],))
         violations = db.execute("PRAGMA foreign_key_check").fetchall()
         if violations:
             raise BackupError("备份中的数据关系不完整，已取消恢复。")

@@ -314,6 +314,8 @@ restrict,command="/usr/bin/python3.11 /usr/local/sbin/morrow-deploy-receiver" ss
 
 首次配置后，到 Actions → Deploy Morrow → Run workflow 执行。部署采用串行执行；失败时先检查该次运行和服务器私密构建日志，不要重复发送同一个请求。此工作流不修改独立的公开演示站。 音乐桥接使用官方仓库的固定源码提交，保留与原安装包相同的运行时；不依赖已下架的 npm 版本。
 
+服务器体检、每天 06:30 自动检查和网页内主分支更新的配置见 [维护入口](MAINTENANCE.md)。新版本使用 `/api/health/live` 验证数据库基础就绪；回滚到尚无该接口的旧版本时才兼容 `/api/auth/check`。
+
 ## 13. 常见故障
 
 | 现象 | 优先检查 |
